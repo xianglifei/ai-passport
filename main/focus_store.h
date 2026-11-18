@@ -29,6 +29,19 @@ bool focus_store_add(focus_store_t *s, uint8_t type,
 // 上报成功后移除最旧 n 条。
 void focus_store_drop_oldest(focus_store_t *s, uint16_t n);
 
+// 按日完成计数:会话上报成功后即从本地缓冲删除,"今日已完成 N"无法由缓冲
+// 推算,单独持久化。day 为 app_clock_day_index 口径的天索引;跨天自动归零。
+typedef struct {
+    uint16_t day;                   // 最近一次计数所在天
+    uint16_t count;                 // 该天完成的工作会话数
+} focus_daily_t;
+
+void focus_daily_init(focus_daily_t *d);
+// day 当天完成一个会话:与记录日不同天则从 1 重新计数。
+void focus_daily_bump(focus_daily_t *d, uint16_t day);
+// day 当天的显示值:记录日不同天则为 0(不改写内部状态)。
+uint16_t focus_daily_count(const focus_daily_t *d, uint16_t day);
+
 // 序列化(版本头+逐字段小端),buf 至少 FOCUS_STORE_BLOB_SIZE;返回实际长度。
 #define FOCUS_STORE_BLOB_SIZE (4 + FOCUS_STORE_CAP * 24)
 size_t focus_store_serialize(const focus_store_t *s, uint8_t *buf, size_t len);

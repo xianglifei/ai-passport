@@ -48,16 +48,18 @@ typedef enum {
     APP_UI_FOCUS_DONE,
 } app_ui_focus_mode_t;
 
-// 番茄页:mode 决定形态(空闲=两张卡片,work_selected 指示当前焦点卡;
-// WORK/REST=倒计时圆环;DONE=完成横幅)。pending 为待上报会话数(0 不显示)。
-void app_ui_show_focus(app_ui_focus_mode_t mode, uint16_t pending,
+// 番茄页:mode 决定形态。空闲=两张大数字卡(48px 分钟数),work_selected 指示
+// 当前焦点卡(主题色底纹+描边);WORK/REST=全屏圆环倒计时(无外层卡片,无完成时刻);
+// DONE=金环 +1 庆祝。today=今日已完成工作会话数(空闲页小结行/完成页),pending
+// 为待上报会话数(空闲页小结行,0 不显示);两者皆零时小结行隐藏。
+void app_ui_show_focus(app_ui_focus_mode_t mode, uint16_t today, uint16_t pending,
                        bool work_selected);
 // 空闲态下焦点在工作/休息卡之间移动:只改卡片高亮,不重建页面。
 void app_ui_focus_select(bool work_selected);
-// 倒计时中每 250ms 调用:剩余 mm:ss/圆环进度/"完成于 HH:MM"(finish_min<0 不显示)。
-void app_ui_focus_update(uint32_t remain_sec, uint32_t total_sec, int32_t finish_min);
-// 空闲页待上报条数变化时调用。
-void app_ui_focus_set_pending(uint16_t pending);
+// 倒计时中每 250ms 调用:剩余 mm:ss 与圆环进度。
+void app_ui_focus_update(uint32_t remain_sec, uint32_t total_sec);
+// 今日完成数或待上报条数变化时刷新空闲页小结行(其他形态忽略)。
+void app_ui_focus_set_stats(uint16_t today, uint16_t pending);
 
 // 额度页标题行番茄指示点:running=false 隐藏;work=true 红(工作中)青(休息中)。
 void app_ui_dash_set_focus_dot(bool running, bool work);

@@ -3,9 +3,11 @@
 // 额度页(默认):两张限额卡(已用百分比/比例条/重置时刻)+ 页脚轮询状态 +
 // 标题行状态点(网络 + 番茄后台计时)。每 5 分钟拉取,失败 60 秒重试,
 // 断线自动重连(30 秒周期),在线常驻。
-// 番茄页:空闲态两张焦点卡(工作 25 分/休息 10 分),倒计时态大卡片圆环。
+// 番茄页:空闲态两张大数字卡(48px 分钟数,选中卡主题色底纹),倒计时态
+// 全屏圆环(工作橙/休息青,无外层卡片),工作完成进金环 +1 庆祝页。
 // 完成的会话记录真 UTC 毫秒时间戳,NVS 暂存,在线批量上报 Let's farm
-// (/sync,幂等去重),上报成功才清本地;放弃的会话不记录。
+// (/sync,幂等去重),上报成功才清本地;放弃的会话不记录。今日完成数
+// 单独按日计数(上报后本地记录即删,无法由缓冲推算)。
 //
 // 按键语义(三焦点:额度页→工作卡→休息卡,↓ 正向循环,页面跟焦点走):
 //   ↑/↓        任意页、单击/长按一律只做焦点循环(倒计时照跑,后台继续)
@@ -105,9 +107,10 @@ typedef struct {
     char api_key[KEY_MAX_LEN];
     char sync_token[TOKEN_MAX_LEN];
 
-    // 番茄:状态机 + 会话缓冲 + 上传快照(worker 只见快照,不碰主缓冲)
+    // 番茄:状态机 + 会话缓冲 + 按日完成计数 + 上传快照(worker 只见快照,不碰主缓冲)
     focus_model_t model;
     focus_store_t focus;
+    focus_daily_t focus_daily;      // 今日已完成工作会话数(跨天自动归零)
     uint64_t session_start_wall;    // 本次会话起始本地墙钟秒;0=未在计时
     focus_rec_t focus_snap[FOCUS_SNAP_MAX];
     uint16_t focus_snap_n;
@@ -161,7 +164,7 @@ static void enqueue_work(work_type_t type) {
 static app_ui_net_t map_net(app_wifi_state_t st);
 static void request_sync_upload(void);
 
-// 番茄状态机 → UI 形态
+// 焦点状态机 → UI 形态
 static app_ui_focus_mode_t focus_ui_mode(void) {
     switch (s_app.model.state) {
     case FOCUS_STATE_WORK_RUNNING: return APP_UI_FOCUS_WORK;
@@ -169,6 +172,13 @@ static app_ui_focus_mode_t focus_ui_mode(void) {
     case FOCUS_STATE_CELEBRATE: return APP_UI_FOCUS_DONE;
     default: return APP_UI_FOCUS_IDLE;
     }
+}
+
+// 今日已完成的工作会话数;墙钟未同步时无法归属日期,显示 0。
+static uint16_t focus_today_count(void) {
+    uint64_t wall = wall_sec();
+    if (!wall) return 0;
+    return focus_daily_count(&s_app.focus_daily, app_clock_day_index(wall));
 }
 
 // 额度页标题行的番茄后台计时指示点(只在额度页可见)。
@@ -211,7 +221,8 @@ static void cycle_focus(int dir) {
     bool work_sel = s_app.focus_sel == 1;
     if (s_app.page != PAGE_FOCUS) {
         s_app.page = PAGE_FOCUS;
-        app_ui_show_focus(focus_ui_mode(), s_app.focus.count, work_sel);
+        app_ui_show_focus(focus_ui_mode(), focus_today_count(),
+                          s_app.focus.count, work_sel);
     } else {
         app_ui_focus_select(work_sel);
     }
@@ -226,7 +237,7 @@ static void start_focus(bool work) {
     s_app.focus_sel = work ? 1 : 2;
     s_app.page = PAGE_FOCUS;
     app_ui_show_focus(work ? APP_UI_FOCUS_WORK : APP_UI_FOCUS_REST,
-                      s_app.focus.count, work);
+                      focus_today_count(), s_app.focus.count, work);
 }
 
 static void enter_setup(void) {
@@ -393,7 +404,8 @@ static void consume_sync_result(void) {
         ESP_LOGW(TAG, "会话上报失败(%d),%u 条待重试",
                  (int)s_app.sync_result, (unsigned)s_app.focus.count);
     }
-    if (s_app.page == PAGE_FOCUS) app_ui_focus_set_pending(s_app.focus.count);
+    if (s_app.page == PAGE_FOCUS) app_ui_focus_set_stats(focus_today_count(),
+                                                         s_app.focus.count);
 }
 
 // ---------------------------------------------------------------------------
@@ -432,16 +444,16 @@ static void handle_focus_input(bsp_btn_t btn, bsp_btn_ev_t ev) {
         if (ev == BSP_BTN_LONG) {
             focus_model_abort(&s_app.model);                // 放弃:不入库
             s_app.session_start_wall = 0;
-            app_ui_show_focus(APP_UI_FOCUS_IDLE, s_app.focus.count,
-                              s_app.focus_sel == 1);
+            app_ui_show_focus(APP_UI_FOCUS_IDLE, focus_today_count(),
+                              s_app.focus.count, s_app.focus_sel == 1);
         }
     } else if (st == FOCUS_STATE_CELEBRATE) {
         if (ev == BSP_BTN_LONG || ev == BSP_BTN_CLICK) {
             bool start_rest = ev == BSP_BTN_CLICK;
             if (focus_model_skip_celebrate(&s_app.model)) {
                 if (start_rest) start_focus(false);
-                else app_ui_show_focus(APP_UI_FOCUS_IDLE, s_app.focus.count,
-                                       s_app.focus_sel == 1);
+                else app_ui_show_focus(APP_UI_FOCUS_IDLE, focus_today_count(),
+                                       s_app.focus.count, s_app.focus_sel == 1);
             }
         }
     }
@@ -627,35 +639,35 @@ static void app_tick(lv_timer_t *timer) {
     if (fev == FOCUS_EVENT_WORK_DONE) {
         record_session(FOCUS_TYPE_WORK, s_app.session_start_wall);
         app_audio_play_chime();
+        // 今日完成数 +1 并持久化(上报缓冲满与否不影响;时钟未同步无法归属日期)。
+        uint64_t wall = wall_sec();
+        if (wall) {
+            focus_daily_bump(&s_app.focus_daily, app_clock_day_index(wall));
+            app_store_save_focus_daily(&s_app.focus_daily);
+        }
         if (s_app.page == PAGE_FOCUS) {
-            app_ui_show_focus(APP_UI_FOCUS_DONE, s_app.focus.count,
-                              s_app.focus_sel == 1);
+            app_ui_show_focus(APP_UI_FOCUS_DONE, focus_today_count(),
+                              s_app.focus.count, s_app.focus_sel == 1);
         }
     } else if (fev == FOCUS_EVENT_REST_DONE) {
         record_session(FOCUS_TYPE_REST, s_app.session_start_wall);
         s_app.session_start_wall = 0;
         if (s_app.page == PAGE_FOCUS) {
-            app_ui_show_focus(APP_UI_FOCUS_IDLE, s_app.focus.count,
-                              s_app.focus_sel == 1);
+            app_ui_show_focus(APP_UI_FOCUS_IDLE, focus_today_count(),
+                              s_app.focus.count, s_app.focus_sel == 1);
             app_ui_toast("休息完毕");
         }
     } else if (fev == FOCUS_EVENT_CELEBRATE_DONE) {
         if (s_app.page == PAGE_FOCUS) {
-            app_ui_show_focus(APP_UI_FOCUS_IDLE, s_app.focus.count,
-                              s_app.focus_sel == 1);
+            app_ui_show_focus(APP_UI_FOCUS_IDLE, focus_today_count(),
+                              s_app.focus.count, s_app.focus_sel == 1);
         }
     }
     if (s_app.page == PAGE_FOCUS &&
         (s_app.model.state == FOCUS_STATE_WORK_RUNNING ||
          s_app.model.state == FOCUS_STATE_REST_RUNNING)) {
         uint32_t remain = focus_model_remaining_sec(&s_app.model, now);
-        int32_t finish_min = -1;
-        if (s_app.boot_epoch && remain > 0) {
-            uint64_t finish_wall =
-                s_app.boot_epoch + (now + (uint64_t)remain * 1000ULL) / 1000ULL;
-            finish_min = (int32_t)app_clock_minute_of_day(finish_wall);
-        }
-        app_ui_focus_update(remain, s_app.model.duration_sec, finish_min);
+        app_ui_focus_update(remain, s_app.model.duration_sec);
     }
     consume_sync_result();
     if (!s_app.sync_inflight && s_app.focus.count &&
@@ -735,6 +747,12 @@ void app_main(void) {
     }
 
     focus_model_init(&s_app.model, 0);
+    focus_daily_init(&s_app.focus_daily);
+    if (app_store_load_focus_daily(&s_app.focus_daily)) {
+        ESP_LOGI(TAG, "载入番茄按日计数: day=%u count=%u",
+                 (unsigned)s_app.focus_daily.day,
+                 (unsigned)s_app.focus_daily.count);
+    }
     if (app_store_load_focus_buf(&s_app.focus) && s_app.focus.count) {
         ESP_LOGI(TAG, "载入待传会话 %u 条", (unsigned)s_app.focus.count);
     }

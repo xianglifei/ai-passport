@@ -31,6 +31,19 @@ void focus_store_drop_oldest(focus_store_t *s, uint16_t n) {
     s->count = (uint16_t)(s->count - n);
 }
 
+void focus_daily_init(focus_daily_t *d) {
+    memset(d, 0, sizeof(*d));
+}
+
+void focus_daily_bump(focus_daily_t *d, uint16_t day) {
+    d->count = (d->day == day) ? (uint16_t)(d->count + 1) : 1;
+    d->day = day;
+}
+
+uint16_t focus_daily_count(const focus_daily_t *d, uint16_t day) {
+    return d->day == day ? d->count : 0;
+}
+
 static void put_u16(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);

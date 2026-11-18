@@ -23,6 +23,9 @@ static const char *TAG = "app_ui";
 #define COL_GOLD     0xFFC857
 #define COL_WHITE    0xFFFFFF
 #define COL_BLUE     0x4C8DFF
+// 番茄卡选中底纹:PANEL_HI 向主题色预混 15% 的静态值(不做运行时混色)。
+#define COL_SEL_WORK 0x46353B
+#define COL_SEL_REST 0x26454B
 
 // 与 assets/fonts/gen_app_fonts.sh 的字符清单保持一致;开机自检逐字核对。
 static const char APP_GLYPH_SET[] =
@@ -65,10 +68,19 @@ static uint32_t s_toast_until;          // lv_tick 毫秒;0 = 无提示
 
 // ---- 番茄页控件 ----
 static lv_obj_t *s_focus_arc;           // 倒计时圆环(IDLE/DONE 为 NULL)
-static lv_obj_t *s_focus_card[2];       // 空闲态两张焦点卡([0]=工作 [1]=休息)
 static lv_obj_t *s_focus_time;          // mm:ss 大数字
-static lv_obj_t *s_focus_finish;        // "完成于 HH:MM"
-static lv_obj_t *s_focus_pend;          // "待同步 N 条"
+typedef struct {
+    lv_obj_t *card;
+    lv_obj_t *num;                      // 48px 分钟数
+    lv_obj_t *unit;                     // "分钟"
+    lv_obj_t *tag;                      // "工作"/"休息"
+} focus_card_t;
+static focus_card_t s_focus_card[2];    // [0]=工作 [1]=休息
+static uint32_t s_focus_accent[2];      // 卡主题色(切换选中态用)
+static uint32_t s_focus_selbg[2];       // 卡选中底纹色
+static lv_obj_t *s_focus_summary;       // 空闲页"已完成 N · 待同步 N 条"
+static uint16_t s_focus_today;
+static uint16_t s_focus_pending;
 
 // ---------------------------------------------------------------------------
 // 小工具
@@ -119,8 +131,9 @@ static void new_screen(void) {
     lv_obj_clear_flag(s_scr, LV_OBJ_FLAG_SCROLLABLE);
     s_toast = NULL;
     s_net_dot = s_footer = s_nokey_hint = NULL;
-    s_focus_arc = s_focus_time = s_focus_finish = s_focus_pend = NULL;
-    s_focus_card[0] = s_focus_card[1] = NULL;
+    s_focus_arc = s_focus_time = s_focus_summary = NULL;
+    memset(s_focus_card, 0, sizeof(s_focus_card));
+    s_focus_today = s_focus_pending = 0;
     memset(s_card, 0, sizeof(s_card));
     s_setup_l1 = s_setup_l2 = s_setup_l3 = NULL;
 }
@@ -342,59 +355,97 @@ void app_ui_dash_set_focus_dot(bool running, bool work) {
 }
 
 // ---------------------------------------------------------------------------
-// 番茄页:视觉与额度页同一套语言(深底卡片)。空闲=两张焦点卡(上=工作/下=休息,
-// 选中卡高亮底+主题色描边,OK 开始);倒计时=胶囊+圆环;DONE=完成横幅。
+// 番茄页(design/pomodoro-ui-proposal.html v1.0 定稿):空闲=两张大数字卡
+// (48px 分钟数主角,选中卡主题色底纹+描边);倒计时=全屏圆环(无外层卡片,
+// 胶囊 y32-62 与圆环 y76 起间距 14px,环心即屏幕中心);DONE=金环+1 庆祝。
 // 方向键一律用 LVGL 符号宏(字面 ↑↓ 字体缺字)。
 // ---------------------------------------------------------------------------
-static void focus_card_style(lv_obj_t *card, bool selected, lv_color_t accent) {
-    lv_obj_set_style_bg_color(card, selected ? lv_color_hex(COL_PANEL_HI)
-                                             : lv_color_hex(COL_PANEL), 0);
-    lv_obj_set_style_border_width(card, selected ? 2 : 1, 0);
-    lv_obj_set_style_border_color(card, selected ? accent
-                                                 : lv_color_hex(COL_BORDER), 0);
+// 空闲卡选中态:底纹换色+数字转白+标签恢复全不透明;未选中整体退后。
+// 描边恒 2px(仅换色),避免选中切换时内容随边框宽度跳动 1px。
+static void focus_idle_style(uint32_t slot, bool selected) {
+    focus_card_t *c = &s_focus_card[slot];
+    if (!c->card) return;
+    lv_obj_set_style_bg_color(c->card, lv_color_hex(selected ? s_focus_selbg[slot]
+                                                             : COL_PANEL), 0);
+    lv_obj_set_style_border_color(c->card, lv_color_hex(selected ? s_focus_accent[slot]
+                                                                 : COL_BORDER), 0);
+    lv_obj_set_style_text_color(c->num,
+                                lv_color_hex(selected ? COL_WHITE : COL_SUB), 0);
+    lv_obj_set_style_text_opa(c->unit, selected ? LV_OPA_COVER : LV_OPA_60, 0);
+    lv_obj_set_style_text_opa(c->tag, selected ? LV_OPA_COVER : LV_OPA_70, 0);
 }
 
-static void focus_card(lv_obj_t *parent, int y, lv_color_t dot, bool up,
-                       const char *main_txt) {
-    lv_obj_t *card = make_panel(parent, 12, y, 216, 86, lv_color_hex(COL_PANEL));
-    s_focus_card[up ? 0 : 1] = card;
-    lv_obj_t *d = make_circle(card, 10, dot);
-    lv_obj_set_pos(d, 16, 24);
-    lv_obj_t *main_label = make_label(card, main_txt, &app_font_20,
-                                      lv_color_hex(COL_TEXT));
-    lv_obj_align(main_label, LV_ALIGN_LEFT_MID, 36, -10);
-    lv_obj_t *sub = make_label(card, "OK 开始", &s_font_16_sym,
-                               lv_color_hex(COL_SUB));
-    lv_obj_align(sub, LV_ALIGN_LEFT_MID, 36, 12);
-    lv_obj_t *arrow = make_label(card, up ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
-                                 &s_font_16_sym, dot);
-    lv_obj_align(arrow, LV_ALIGN_RIGHT_MID, -16, 0);
+// 空闲焦点卡:48px 分钟数为主角,"分钟"贴其右下,主题色标签+OK 提示在右列。
+static void focus_idle_card(uint32_t slot, int y, const char *num_txt,
+                            const char *tag_txt, uint32_t accent,
+                            uint32_t selbg) {
+    focus_card_t *c = &s_focus_card[slot];
+    s_focus_accent[slot] = accent;
+    s_focus_selbg[slot] = selbg;
+    c->card = make_panel(s_scr, 12, y, 216, 92, lv_color_hex(COL_PANEL));
+    lv_obj_set_style_border_width(c->card, 2, 0);
+    c->num = make_label(c->card, num_txt, &lv_font_montserrat_48,
+                        lv_color_hex(COL_SUB));
+    lv_obj_set_pos(c->num, 16, 20);
+    c->unit = make_label(c->card, "分钟", &app_font_16, lv_color_hex(COL_SUB));
+    lv_obj_set_pos(c->unit, 82, 50);
+    c->tag = make_label(c->card, tag_txt, &app_font_20, lv_color_hex(accent));
+    lv_obj_set_pos(c->tag, 122, 28);
+    lv_obj_t *hint = make_label(c->card, "OK 开始", &s_font_16_sym,
+                                lv_color_hex(COL_SUB));
+    lv_obj_set_pos(hint, 122, 52);
 }
 
-void app_ui_show_focus(app_ui_focus_mode_t mode, uint16_t pending,
-                       bool work_selected) {
+// 空闲页小结行:"已完成 N[ · 待同步 N 条]";数字 recolor 提白,两者皆零隐藏。
+static void focus_summary_refresh(void) {
+    if (!s_focus_summary) return;
+    if (s_focus_today == 0 && s_focus_pending == 0) {
+        lv_obj_add_flag(s_focus_summary, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_clear_flag(s_focus_summary, LV_OBJ_FLAG_HIDDEN);
+    if (s_focus_pending == 0) {
+        lv_label_set_text_fmt(s_focus_summary, "已完成 #FFFFFF %u#",
+                              (unsigned)s_focus_today);
+    } else if (s_focus_today == 0) {
+        lv_label_set_text_fmt(s_focus_summary, "待同步 #FFFFFF %u# 条",
+                              (unsigned)s_focus_pending);
+    } else {
+        lv_label_set_text_fmt(s_focus_summary,
+                              "已完成 #FFFFFF %u# · 待同步 #FFFFFF %u# 条",
+                              (unsigned)s_focus_today, (unsigned)s_focus_pending);
+    }
+}
+
+void app_ui_show_focus(app_ui_focus_mode_t mode, uint16_t today,
+                       uint16_t pending, bool work_selected) {
     new_screen();
+    s_focus_today = today;
+    s_focus_pending = pending;
 
     if (mode == APP_UI_FOCUS_IDLE) {
         lv_obj_t *title = make_label(s_scr, "番茄钟", &app_font_20,
                                      lv_color_hex(COL_TEXT));
-        lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 12);
+        lv_obj_set_pos(title, 14, 10);
 
-        focus_card(s_scr, 44, lv_color_hex(COL_WORK), true, "工作 25 分钟");
-        focus_card(s_scr, 140, lv_color_hex(COL_REST), false, "休息 10 分钟");
-        focus_card_style(s_focus_card[0], work_selected, lv_color_hex(COL_WORK));
-        focus_card_style(s_focus_card[1], !work_selected, lv_color_hex(COL_REST));
+        focus_idle_card(0, 48, "25", "工作", COL_WORK, COL_SEL_WORK);
+        focus_idle_card(1, 150, "10", "休息", COL_REST, COL_SEL_REST);
+        focus_idle_style(0, work_selected);
+        focus_idle_style(1, !work_selected);
 
-        s_focus_pend = make_label(s_scr, "", &s_font_16_sym,
-                                  lv_color_hex(COL_GOLD));
-        lv_obj_align(s_focus_pend, LV_ALIGN_BOTTOM_MID, 0, -34);
-        app_ui_focus_set_pending(pending);
+        s_focus_summary = make_label(s_scr, "", &s_font_16_sym,
+                                     lv_color_hex(COL_SUB));
+        lv_obj_set_width(s_focus_summary, 240);
+        lv_obj_set_style_text_align(s_focus_summary, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(s_focus_summary, 0, 252);
+        lv_label_set_recolor(s_focus_summary, true);
+        focus_summary_refresh();
     } else if (mode == APP_UI_FOCUS_DONE) {
-        lv_obj_t *ring = make_circle(s_scr, 108, lv_color_hex(COL_GOLD));
+        lv_obj_t *ring = make_circle(s_scr, 120, lv_color_hex(COL_GOLD));
+        lv_obj_set_pos(ring, 60, 52);
         lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(ring, 3, 0);
+        lv_obj_set_style_border_width(ring, 4, 0);
         lv_obj_set_style_border_color(ring, lv_color_hex(COL_GOLD), 0);
-        lv_obj_align(ring, LV_ALIGN_CENTER, 0, -46);
         lv_anim_t anim;
         lv_anim_init(&anim);
         lv_anim_set_var(&anim, ring);
@@ -405,29 +456,33 @@ void app_ui_show_focus(app_ui_focus_mode_t mode, uint16_t pending,
         lv_anim_set_repeat_count(&anim, LV_ANIM_REPEAT_INFINITE);
         lv_anim_start(&anim);
 
-        lv_obj_t *done = make_label(s_scr, "工作完成！", &app_font_20,
+        lv_obj_t *plus = make_label(s_scr, "+1", &lv_font_montserrat_48,
                                     lv_color_hex(COL_GOLD));
-        lv_obj_align(done, LV_ALIGN_CENTER, 0, 42);
+        lv_obj_align(plus, LV_ALIGN_CENTER, 0, -48);
+        lv_obj_t *done = make_label(s_scr, "工作完成", &app_font_20,
+                                    lv_color_hex(COL_GOLD));
+        lv_obj_align(done, LV_ALIGN_CENTER, 0, 44);
         lv_obj_t *next = make_label(s_scr, "按 OK 开始休息",
                                     &s_font_20_sym, lv_color_hex(COL_TEXT));
-        lv_obj_align(next, LV_ALIGN_CENTER, 0, 78);
+        lv_obj_align(next, LV_ALIGN_CENTER, 0, 80);
+        lv_obj_t *count = make_label(s_scr, "", &s_font_16_sym,
+                                     lv_color_hex(COL_SUB));
+        lv_obj_align(count, LV_ALIGN_CENTER, 0, 122);
+        lv_label_set_text_fmt(count, "已完成 %u", (unsigned)today);
     } else {
         bool work = mode == APP_UI_FOCUS_WORK;
         uint32_t accent = work ? COL_WORK : COL_REST;
 
-        // 配额页同款大卡片承载全部倒计时元素
-        lv_obj_t *card = make_panel(s_scr, 12, 34, 216, 236,
-                                    lv_color_hex(COL_PANEL));
-
-        lv_obj_t *pill = make_panel(card, 48, 12, 120, 32, lv_color_hex(accent));
-        lv_obj_set_style_radius(pill, 16, 0);
+        lv_obj_t *pill = make_panel(s_scr, 72, 32, 96, 30,
+                                    lv_color_hex(accent));
+        lv_obj_set_style_radius(pill, 15, 0);
         lv_obj_t *pill_label = make_label(pill, work ? "工作中" : "休息中",
                                           &app_font_16, lv_color_hex(COL_WHITE));
         lv_obj_center(pill_label);
 
-        s_focus_arc = lv_arc_create(card);
-        lv_obj_set_size(s_focus_arc, 140, 140);
-        lv_obj_align(s_focus_arc, LV_ALIGN_CENTER, 0, 10);
+        s_focus_arc = lv_arc_create(s_scr);
+        lv_obj_set_size(s_focus_arc, 168, 168);
+        lv_obj_set_pos(s_focus_arc, 36, 76);
         lv_arc_set_rotation(s_focus_arc, 0);
         lv_arc_set_bg_angles(s_focus_arc, 0, 360);
         lv_arc_set_range(s_focus_arc, 0, 100);
@@ -435,36 +490,33 @@ void app_ui_show_focus(app_ui_focus_mode_t mode, uint16_t pending,
         lv_obj_remove_style(s_focus_arc, NULL, LV_PART_KNOB);
         lv_obj_clear_flag(s_focus_arc, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_arc_color(s_focus_arc, lv_color_hex(COL_EMPTY), LV_PART_MAIN);
-        lv_obj_set_style_arc_width(s_focus_arc, 10, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(s_focus_arc, 14, LV_PART_MAIN);
         lv_obj_set_style_arc_color(s_focus_arc, lv_color_hex(accent), LV_PART_INDICATOR);
-        lv_obj_set_style_arc_width(s_focus_arc, 10, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_width(s_focus_arc, 14, LV_PART_INDICATOR);
         lv_obj_set_style_arc_rounded(s_focus_arc, true, LV_PART_MAIN);
         lv_obj_set_style_arc_rounded(s_focus_arc, true, LV_PART_INDICATOR);
 
-        s_focus_time = make_label(card, "00:00", &lv_font_montserrat_48,
+        s_focus_time = make_label(s_scr, "00:00", &lv_font_montserrat_48,
                                   lv_color_hex(COL_TEXT));
-        lv_obj_align(s_focus_time, LV_ALIGN_CENTER, 0, 10);
-
-        s_focus_finish = make_label(card, "", &s_font_16_sym,
-                                    lv_color_hex(COL_SUB));
-        lv_obj_align(s_focus_finish, LV_ALIGN_CENTER, 0, 96);
+        lv_obj_align(s_focus_time, LV_ALIGN_CENTER, 0, 0);
     }
 
     const char *hint_txt =
         mode == APP_UI_FOCUS_WORK || mode == APP_UI_FOCUS_REST
-            ? "长按 OK 放弃 · " LV_SYMBOL_UP LV_SYMBOL_DOWN " 切换"
-            : mode == APP_UI_FOCUS_DONE
-                ? "OK 开始休息"
-                : LV_SYMBOL_UP LV_SYMBOL_DOWN " 切换 · OK 开始";
-    lv_obj_t *hint = make_label(s_scr, hint_txt, &s_font_16_sym,
-                                lv_color_hex(COL_SUB));
-    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -12);
+            ? "长按 OK 放弃 · " LV_SYMBOL_UP LV_SYMBOL_DOWN " 切页"
+            : mode == APP_UI_FOCUS_IDLE
+                ? LV_SYMBOL_UP LV_SYMBOL_DOWN " 切换 · OK 开始"
+                : NULL;                   // 完成页无底部提示行(庆典态)
+    if (hint_txt) {
+        lv_obj_t *hint = make_label(s_scr, hint_txt, &s_font_16_sym,
+                                    lv_color_hex(COL_SUB));
+        lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -12);
+    }
 
     load_screen();
 }
 
-void app_ui_focus_update(uint32_t remain_sec, uint32_t total_sec,
-                         int32_t finish_min) {
+void app_ui_focus_update(uint32_t remain_sec, uint32_t total_sec) {
     if (!s_focus_time) return;
     lv_label_set_text_fmt(s_focus_time, "%02u:%02u",
                           (unsigned)(remain_sec / 60U),
@@ -474,30 +526,18 @@ void app_ui_focus_update(uint32_t remain_sec, uint32_t total_sec,
         if (pct > 100U) pct = 100U;
         lv_arc_set_value(s_focus_arc, (int32_t)pct);
     }
-    if (s_focus_finish) {
-        if (finish_min >= 0) {
-            lv_label_set_text_fmt(s_focus_finish, "完成于 %02u:%02u",
-                                  (unsigned)finish_min / 60U,
-                                  (unsigned)finish_min % 60U);
-        } else {
-            lv_label_set_text(s_focus_finish, "");
-        }
-    }
 }
 
 void app_ui_focus_select(bool work_selected) {
-    if (!s_focus_card[0] || !s_focus_card[1]) return;
-    focus_card_style(s_focus_card[0], work_selected, lv_color_hex(COL_WORK));
-    focus_card_style(s_focus_card[1], !work_selected, lv_color_hex(COL_REST));
+    if (!s_focus_card[0].card || !s_focus_card[1].card) return;
+    focus_idle_style(0, work_selected);
+    focus_idle_style(1, !work_selected);
 }
 
-void app_ui_focus_set_pending(uint16_t pending) {
-    if (!s_focus_pend) return;
-    if (pending == 0) {
-        lv_label_set_text(s_focus_pend, "");
-        return;
-    }
-    lv_label_set_text_fmt(s_focus_pend, "待同步 %u 条", (unsigned)pending);
+void app_ui_focus_set_stats(uint16_t today, uint16_t pending) {
+    s_focus_today = today;
+    s_focus_pending = pending;
+    focus_summary_refresh();
 }
 
 // ---------------------------------------------------------------------------

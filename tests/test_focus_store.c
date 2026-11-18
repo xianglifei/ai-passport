@@ -66,11 +66,26 @@ static void test_deserialize_rejects_garbage(void) {
     assert(!focus_store_deserialize(&s, buf, 4 + 24));
 }
 
+static void test_daily(void) {
+    focus_daily_t d;
+    focus_daily_init(&d);
+    assert(focus_daily_count(&d, 100) == 0);      // 空记录
+    focus_daily_bump(&d, 100);
+    focus_daily_bump(&d, 100);
+    assert(focus_daily_count(&d, 100) == 2);
+    assert(focus_daily_count(&d, 101) == 0);      // 跨天显示 0
+    assert(d.day == 100 && d.count == 2);         // 查询不改写状态
+    focus_daily_bump(&d, 101);                    // 跨天后从 1 重新计数
+    assert(focus_daily_count(&d, 101) == 1);
+    assert(focus_daily_count(&d, 100) == 0);      // 旧日不再显示
+}
+
 int main(void) {
     test_add_and_drop();
     test_capacity();
     test_serialize_roundtrip();
     test_deserialize_rejects_garbage();
+    test_daily();
     printf("test_focus_store: all passed\n");
     return 0;
 }

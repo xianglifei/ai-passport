@@ -36,3 +36,7 @@ int app_store_save_sync_token(const char *token);
 // 番茄会话缓冲(见 focus_store.h;读写即整块序列化)。
 bool app_store_load_focus_buf(focus_store_t *s);
 int app_store_save_focus_buf(const focus_store_t *s);
+
+// 番茄按日完成计数(见 focus_store.h 的 focus_daily_t)。无记录返回 false。
+bool app_store_load_focus_daily(focus_daily_t *d);
+int app_store_save_focus_daily(const focus_daily_t *d);

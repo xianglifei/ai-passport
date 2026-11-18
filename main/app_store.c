@@ -17,6 +17,7 @@ static const char *KEY_API = "glm_key";
 static const char *KEY_QUOTA = "glm_quota";
 static const char *KEY_SYNC_TOKEN = "sync_token";
 static const char *KEY_FOCUS_BUF = "focus_buf";
+static const char *KEY_FOCUS_DAILY = "focus_daily";
 
 bool app_store_init(void) {
     esp_err_t err = nvs_flash_init();
@@ -195,6 +196,39 @@ int app_store_save_quota(const quota_data_t *d, uint64_t wall_sec) {
     nvs_close(handle);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "配额快照写入失败: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+// 按日计数 blob:u16 day + u16 count,4 字节定长。
+bool app_store_load_focus_daily(focus_daily_t *d) {
+    focus_daily_init(d);
+    nvs_handle_t handle;
+    if (nvs_open(NS, NVS_READONLY, &handle) != ESP_OK) return false;
+    uint8_t buf[4];
+    size_t len = sizeof(buf);
+    esp_err_t err = nvs_get_blob(handle, KEY_FOCUS_DAILY, buf, &len);
+    nvs_close(handle);
+    if (err != ESP_OK || len != sizeof(buf)) return false;
+    d->day = (uint16_t)(buf[0] | (buf[1] << 8));
+    d->count = (uint16_t)(buf[2] | (buf[3] << 8));
+    return d->day != 0;      // day=0 是未初始化脏数据
+}
+
+int app_store_save_focus_daily(const focus_daily_t *d) {
+    uint8_t buf[4];
+    buf[0] = (uint8_t)d->day;
+    buf[1] = (uint8_t)(d->day >> 8);
+    buf[2] = (uint8_t)d->count;
+    buf[3] = (uint8_t)(d->count >> 8);
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    err = nvs_set_blob(handle, KEY_FOCUS_DAILY, buf, sizeof(buf));
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "按日计数写入失败: %s", esp_err_to_name(err));
     }
     return err;
 }

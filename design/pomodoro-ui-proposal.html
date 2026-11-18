@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>番茄钟 UI 重设计提案 · 240×320 · LVGL 约束内 · v1.0 定稿</title>
+<style>
+  :root {
+    --z: 1.5;                 /* 设备框缩放倍率 */
+    --bg: #0E1116;
+    --panel: #1A2028;
+    --panel-hi: #262F3B;
+    --border: #2A323E;
+    --text: #F2F4F8;
+    --sub: #8C96A5;
+    --work: #FF5A3C;
+    --rest: #27C2A4;
+    --gold: #FFC857;
+    --empty: #222833;
+    --sel-work: #46353B;      /* 新增:工作卡选中底纹(panel_hi 向主题色混 15%,静态色值) */
+    --sel-rest: #26454B;      /* 新增:休息卡选中底纹 */
+    --zh: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --num: "Montserrat", "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--zh);
+    background: #12151b;
+    color: #d7dde6;
+    padding: 32px 24px 80px;
+    line-height: 1.65;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+
+  header h1 { font-size: 26px; color: #fff; letter-spacing: .5px; }
+  header .meta { color: var(--sub); margin-top: 6px; font-size: 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0 8px; }
+  .chip {
+    font-size: 13px; padding: 5px 12px; border-radius: 999px;
+    background: #1b222c; border: 1px solid #2a323e; color: #aab4c2;
+  }
+  .chip b { color: #fff; font-weight: 600; }
+  .chip.keep { border-color: #2d4a44; }
+  .chip.keep b { color: var(--rest); }
+
+  .zoombar {
+    position: fixed; right: 20px; top: 16px; z-index: 10;
+    background: #1b222c; border: 1px solid #2a323e; border-radius: 999px;
+    padding: 4px; display: flex; gap: 2px;
+  }
+  .zoombar button {
+    font: 12px/1 var(--zh); color: #aab4c2; background: transparent;
+    border: 0; border-radius: 999px; padding: 6px 12px; cursor: pointer;
+  }
+  .zoombar button.on { background: #2a323e; color: #fff; }
+
+  section { margin-top: 56px; }
+  section > h2 {
+    font-size: 20px; color: #fff; padding-bottom: 10px;
+    border-bottom: 1px solid #262d38; margin-bottom: 6px;
+  }
+  section > h2 small { color: var(--sub); font-weight: 400; font-size: 13px; margin-left: 12px; }
+  .intent { color: var(--sub); font-size: 14px; margin: 10px 0 22px; max-width: 860px; }
+
+  .row { display: flex; flex-wrap: wrap; gap: 40px; align-items: flex-start; }
+  .frames { display: flex; gap: 32px; flex-shrink: 0; }
+  figure .cap-label {
+    font-size: 13px; margin-bottom: 10px; color: var(--sub);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .cap-label .tag {
+    font-size: 12px; padding: 2px 10px; border-radius: 999px; font-weight: 600;
+  }
+  .cap-before .tag { background: #2a323e; color: #aab4c2; }
+  .cap-after  .tag { background: #1f3a34; color: var(--rest); }
+
+  .zoombox { width: calc(240px * var(--z)); height: calc(320px * var(--z)); }
+  .device {
+    width: 240px; height: 320px; position: relative; overflow: hidden;
+    background: var(--bg); transform: scale(var(--z)); transform-origin: top left;
+    border: 1px solid #000; outline: 1px solid #2a323e;
+    font-family: var(--zh); color: var(--text);
+  }
+
+  /* ---- 设备屏内基础元素 ---- */
+  .abs { position: absolute; }
+  .num { font-family: var(--num); font-variant-numeric: tabular-nums; }
+  .t14 { font-size: 14px; line-height: 1; }
+  .t16 { font-size: 16px; line-height: 1; }
+  .t20 { font-size: 20px; line-height: 1; }
+  .t48 { font-size: 48px; line-height: 1; letter-spacing: -1px; }
+  .cw    { color: var(--text); }
+  .cs    { color: var(--sub); }
+  .cwork { color: var(--work); }
+  .crest { color: var(--rest); }
+  .cgold { color: var(--gold); }
+  .cwhite{ color: #fff; }
+  .center-x { left: 0; right: 0; text-align: center; white-space: nowrap; }
+  .hc { left: 120px; transform: translate(-50%, -50%); white-space: nowrap; }
+  .vc { transform: translateY(-50%); }
+  .panel { position: absolute; border-radius: 16px; background: var(--panel); }
+  .dot { position: absolute; border-radius: 50%; }
+
+  .ring {
+    position: absolute; border-radius: 50%;
+    background: conic-gradient(from 90deg, var(--c) calc(var(--p) * 1%), var(--empty) 0);
+    -webkit-mask: radial-gradient(closest-side, transparent calc(100% - var(--w)), #000 calc(100% - var(--w) + 1.5px));
+            mask: radial-gradient(closest-side, transparent calc(100% - var(--w)), #000 calc(100% - var(--w) + 1.5px));
+  }
+  .cap-ring {
+    position: absolute; border-radius: 50%; background: var(--c);
+    transform: translate(-50%, -50%);
+  }
+  .pill {
+    position: absolute; border-radius: 999px; display: flex;
+    align-items: center; justify-content: center; color: #fff;
+  }
+  .pulse { animation: pulse .6s ease-in-out infinite alternate; }
+  @keyframes pulse {
+    from { transform: scale(1); }
+    to   { transform: scale(1.12); }
+  }
+
+  /* ---- 注释列表 ---- */
+  .notes { flex: 1 1 320px; min-width: 300px; max-width: 560px; }
+  .notes h3 { font-size: 14px; color: #fff; margin-bottom: 10px; }
+  .notes ol { list-style: none; counter-reset: n; }
+  .notes li {
+    counter-increment: n; position: relative; padding-left: 34px;
+    margin-bottom: 12px; font-size: 14px; color: #c3ccd8;
+  }
+  .notes li::before {
+    content: counter(n); position: absolute; left: 0; top: 2px;
+    width: 22px; height: 22px; border-radius: 50%;
+    background: #1f2a37; color: #9fd6cb;
+    font-size: 12px; display: flex; align-items: center; justify-content: center;
+    border: 1px solid #2f4a44;
+  }
+  .notes li b { color: #fff; font-weight: 600; }
+  .notes li .lvgl { color: #7f8b9b; font-size: 13px; }
+
+  /* ---- 设计令牌 ---- */
+  .tokens { display: flex; flex-wrap: wrap; gap: 14px; }
+  .tok {
+    width: 148px; background: #171c24; border: 1px solid #262d38;
+    border-radius: 12px; overflow: hidden; font-size: 12px;
+  }
+  .tok .sw { height: 44px; }
+  .tok .info { padding: 8px 10px; color: var(--sub); }
+  .tok .info b { display: block; color: #e6ebf2; font-size: 13px; }
+  .tok.new { border-color: #2f4a44; }
+  .tok.new .info b::after {
+    content: "新增"; margin-left: 6px; font-size: 11px; color: var(--rest);
+    border: 1px solid #2f4a44; border-radius: 4px; padding: 0 4px;
+  }
+  table.spec { border-collapse: collapse; margin-top: 18px; font-size: 13.5px; width: 100%; max-width: 860px; }
+  table.spec th, table.spec td { border: 1px solid #262d38; padding: 8px 12px; text-align: left; }
+  table.spec th { background: #1a2029; color: #fff; font-weight: 600; }
+  table.spec td { color: #c3ccd8; }
+  table.spec td:first-child { color: #fff; white-space: nowrap; }
+
+  footer { margin-top: 64px; border-top: 1px solid #262d38; padding-top: 20px; color: var(--sub); font-size: 14px; }
+  footer b { color: #fff; }
+  code { background: #1b222c; border: 1px solid #2a323e; border-radius: 4px; padding: 1px 6px; font-size: 12.5px; color: #9fd6cb; }
+</style>
+</head>
+<body>
+<div class="zoombar">
+  <button data-z="1">1×</button>
+  <button data-z="1.5" class="on">1.5×</button>
+  <button data-z="2">2×</button>
+</div>
+
+<div class="wrap">
+<header>
+  <h1>番茄钟 UI 重设计提案</h1>
+  <div class="meta">目标设备 240×320（ST7789P3 竖屏） · ESP-IDF 5.5.3 + LVGL 9.5 · 设备框为 1:1 真实像素布局，内联坐标即实现规格，右上角可切换缩放 · <b style="color:#FFC857">v1.0 定稿版</b></div>
+  <div class="chips">
+    <span class="chip"><b>纯视觉重设计</b>，交互模型零改动</span>
+    <span class="chip"><b>零新增中文字形</b>，无需重新生成字库</span>
+    <span class="chip">中文仅 <b>16 / 20</b> · 数字 <b>14 / 20 / 48</b>（全部现有字库档）</span>
+    <span class="chip">控件只用 <b>panel / label / arc / circle</b></span>
+    <span class="chip keep">配色体系<b>保持不变</b>（工作橙红 · 休息青 · 完成金）</span>
+  </div>
+</header>
+
+<section id="sec-diag">
+  <h2>0 · 设计诊断 <small>为什么要改</small></h2>
+  <p class="intent">
+    当前番茄页的问题不是"丑"，而是<b style="color:#fff">信息层级</b>：空闲页里 25/10 分钟这个真正影响决策的数字，和"OK 开始"这类提示文字同为 20px，淹没在整句文案里；
+    倒计时页 140px 圆环外面还包着一层 216×236 的大卡片，卡片吃掉了本可以给圆环的空间；完成页的庆祝缺少"这一次被记录了"的具象反馈。
+    新设计围绕三点：<b style="color:#fff">数字优先</b>、<b style="color:#fff">沉浸圆环</b>、<b style="color:#fff">选中态色块化</b>。
+  </p>
+  <h2 style="margin-top:36px">1 · 设计令牌 <small>全部可直译为 LVGL style</small></h2>
+  <div class="tokens">
+    <div class="tok"><div class="sw" style="background:#0E1116"></div><div class="info"><b>背景 BG</b>0E1116 · 不变</div></div>
+    <div class="tok"><div class="sw" style="background:#1A2028"></div><div class="info"><b>卡片 PANEL</b>1A2028 · 不变</div></div>
+    <div class="tok"><div class="sw" style="background:#262F3B"></div><div class="info"><b>卡片高亮</b>262F3B · 不变</div></div>
+    <div class="tok"><div class="sw" style="background:#FF5A3C"></div><div class="info"><b>工作 WORK</b>FF5A3C · 不变</div></div>
+    <div class="tok"><div class="sw" style="background:#27C2A4"></div><div class="info"><b>休息 REST</b>27C2A4 · 不变</div></div>
+    <div class="tok"><div class="sw" style="background:#FFC857"></div><div class="info"><b>完成 GOLD</b>FFC857 · 不变</div></div>
+    <div class="tok new"><div class="sw" style="background:#46353B"></div><div class="info"><b>工作选中底纹</b>46353B · 静态色</div></div>
+    <div class="tok new"><div class="sw" style="background:#26454B"></div><div class="info"><b>休息选中底纹</b>26454B · 静态色</div></div>
+  </div>
+  <p class="intent" style="margin-top:16px">
+    两个"新增"色是把 <code>PANEL_HI 向主题色混 15%</code> 预混好的静态色值——LVGL 里直接 <code>lv_obj_set_style_bg_color()</code> 写死 hex 即可，
+    不需要在运行时做透明度合成。变体 B（第 6 节）若采纳另需 2 个胶囊底色，在该节内说明。除此之外没有任何新颜色、新字体、新图片资源。
+  </p>
+</section>
+
+<!-- ============================================================= -->
+<section id="sec-idle">
+  <h2>2 · 空闲页（选工作 / 休息） <small>三焦点导航中的 1、2 号焦点</small></h2>
+  <p class="intent">改动核心：卡片从"一句话"变成"一个大数字"。25 / 10 是用户唯一要看的决策信息，升到 48px 主角位；标题左对齐与额度页同构；新增今日小结行。</p>
+  <div class="row">
+    <div class="frames">
+      <figure>
+        <div class="cap-label cap-before"><span class="tag">之前</span>当前固件（按 main/app_ui.c 逐像素复刻）</div>
+        <div class="zoombox"><div class="device">
+          <div class="abs t20 cw center-x" style="top:12px;">番茄钟</div>
+          <div class="abs t16 num cs" style="right:14px; top:12px;">85 %</div>
+          <!-- 工作卡（选中） -->
+          <div class="panel" style="left:12px; top:44px; width:216px; height:86px; background:#262F3B; border:2px solid #FF5A3C;">
+            <div class="dot" style="left:16px; top:24px; width:10px; height:10px; background:#FF5A3C;"></div>
+            <div class="abs t20 cw" style="left:36px; top:23px;">工作 25 分钟</div>
+            <div class="abs t16 cs" style="left:36px; top:47px;">OK 开始</div>
+            <div class="abs t16 num cwork" style="right:16px; top:35px;">↑</div>
+          </div>
+          <!-- 休息卡 -->
+          <div class="panel" style="left:12px; top:140px; width:216px; height:86px; border:1px solid #2A323E;">
+            <div class="dot" style="left:16px; top:24px; width:10px; height:10px; background:#27C2A4;"></div>
+            <div class="abs t20 cw" style="left:36px; top:23px;">休息 10 分钟</div>
+            <div class="abs t16 cs" style="left:36px; top:47px;">OK 开始</div>
+            <div class="abs t16 num crest" style="right:16px; top:35px;">↓</div>
+          </div>
+          <div class="abs t16 num cgold center-x" style="top:270px;">待同步 2 条</div>
+          <div class="abs t16 num cs center-x" style="top:292px;">↑↓ 切换 · OK 开始</div>
+        </div></div>
+      </figure>
+      <figure>
+        <div class="cap-label cap-after"><span class="tag">之后</span>新设计</div>
+        <div class="zoombox"><div class="device">
+          <div class="abs t20 cw" style="left:14px; top:10px;">番茄钟</div>
+          <div class="abs t16 num cs" style="right:14px; top:12px;">85 %</div>
+          <!-- 工作卡（选中）：主题色底纹 + 数字优先 -->
+          <div class="panel" style="left:12px; top:48px; width:216px; height:92px; background:#46353B; border:2px solid #FF5A3C;">
+            <div class="abs t48 num cwhite" style="left:16px; top:20px;">25</div>
+            <div class="abs t16 cs" style="left:82px; top:50px;">分钟</div>
+            <div class="abs t20 cwork" style="left:122px; top:28px;">工作</div>
+            <div class="abs t16 cs" style="left:122px; top:52px;">OK 开始</div>
+          </div>
+          <!-- 休息卡（未选中）：整体退后 -->
+          <div class="panel" style="left:12px; top:150px; width:216px; height:92px; border:1px solid #2A323E;">
+            <div class="abs t48 num cs" style="left:16px; top:20px;">10</div>
+            <div class="abs t16 cs" style="left:82px; top:50px; opacity:.6;">分钟</div>
+            <div class="abs t20 crest" style="left:122px; top:28px; opacity:.65;">休息</div>
+            <div class="abs t16 cs" style="left:122px; top:52px;">OK 开始</div>
+          </div>
+          <div class="abs t16 cs center-x" style="top:252px;">已完成 <span class="num cwhite">3</span> · 待同步 <span class="num cwhite">2</span> 条</div>
+          <div class="abs t16 num cs center-x" style="top:296px;">↑↓ 切换 · OK 开始</div>
+        </div></div>
+      </figure>
+    </div>
+    <div class="notes">
+      <h3>改动点</h3>
+      <ol>
+        <li><b>数字优先</b>：25 / 10 升为 48px 主角，"分钟"16px 跟随；"工作/休息"改为纯标签（主题色 20px）。原来 10px 小圆点取消——颜色直接给到文字。<span class="lvgl">montserrat_48 + app_font_16/20，全现有字号</span></li>
+        <li><b>选中态色块化</b>：选中卡用主题色 15% 底纹（#46353B / #26454B）+ 2px 描边；未选中卡的数字、标签整体降调（LVGL <code>text_opa</code> 即可）。视觉焦点唯一。<span class="lvgl">两个静态 hex，bg_color 直写</span></li>
+        <li><b>箭头全部移除（v0.3）</b>：方向键提示由底部一行统一承担。v0.2 曾只在选中卡保留 ↑（沿原"工作居上/休息居下"的隐喻），实际观感是两卡不对称——用户反馈后彻底删除，两卡完全同构，还省两个控件。</li>
+        <li><b>标题左对齐</b>（14,10），与额度页"GLM 额度"同构，双页切换时版式不跳。</li>
+        <li><b>新增今日小结行</b>"已完成 3 · 待同步 2 条"。显隐规则：始终显示"已完成 N"；仅当待同步 &gt; 0 时追加"· 待同步 N 条"；两者皆零时整行隐藏。<b style="color:#FFC857">数据源注意（v0.2 纠错）</b>：上报成功后本地会话记录即被删除（<code>focus_store_drop_oldest</code>），"已完成 N"无法从内存算出，需 NVS 新增按日计数（count + 日期键，本地墙钟跨 0 点清零，断电不丢，主机测试覆盖）。若想小步走，此行可先只显示待同步（数据现成，零持久化改动）。</li>
+        <li><b>文案字形零新增</b>：已完成 / 待同步 / 条 / 分钟 / 工作休息 全部在 gen_app_fonts.sh 的 SYMS 清单内。</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= -->
+<section id="sec-work">
+  <h2>3 · 倒计时页（工作中） <small>APP_UI_FOCUS_WORK</small></h2>
+  <p class="intent">改动核心：去掉外层 216×236 大卡片，圆环直接坐在背景上——省下的空间全部还给圆环（140→168px，线宽 10→14px），沉浸感明显增强。</p>
+  <div class="row">
+    <div class="frames">
+      <figure>
+        <div class="cap-label cap-before"><span class="tag">之前</span>当前固件（示例：剩 17:04）</div>
+        <div class="zoombox"><div class="device">
+          <div class="abs t16 num cs" style="right:14px; top:12px;">85 %</div>
+          <div class="panel" style="left:12px; top:34px; width:216px; height:236px;"></div>
+          <div class="pill" style="left:60px; top:46px; width:120px; height:32px; background:#FF5A3C; border-radius:16px;">
+            <span class="t16">工作中</span>
+          </div>
+          <!-- 140px 圆环，中心 (120,162)，线宽10，起点 3 点钟方向顺时针（与 LVGL rotation=0 一致） -->
+          <div class="ring" style="--c:#FF5A3C; --p:68; --w:10px; left:50px; top:92px; width:140px; height:140px;"></div>
+          <div class="cap-ring" style="--c:#FF5A3C; left:185px; top:162px; width:10px; height:10px;"></div>
+          <div class="cap-ring" style="--c:#FF5A3C; left:92.3px; top:103.2px; width:10px; height:10px;"></div>
+          <div class="abs t48 num cwhite hc" style="top:162px;">17:04</div>
+          <div class="abs t16 num cs hc" style="top:248px;">完成于 17:26</div>
+          <div class="abs t16 num cs center-x" style="top:292px;">长按 OK 放弃 · ↑↓ 切换</div>
+        </div></div>
+      </figure>
+      <figure>
+        <div class="cap-label cap-after"><span class="tag">之后</span>新设计</div>
+        <div class="zoombox"><div class="device">
+          <div class="abs t16 num cs" style="right:14px; top:12px;">85 %</div>
+          <div class="pill" style="left:72px; top:32px; width:96px; height:30px; background:#FF5A3C;">
+            <span class="t16">工作中</span>
+          </div>
+          <!-- 168px 圆环，中心 (120,160) 屏幕垂直正中，线宽14；胶囊底 y62 与环顶 y76 间距 14px -->
+          <div class="ring" style="--c:#FF5A3C; --p:68; --w:14px; left:36px; top:76px; width:168px; height:168px;"></div>
+          <div class="cap-ring" style="--c:#FF5A3C; left:197px; top:160px; width:14px; height:14px;"></div>
+          <div class="cap-ring" style="--c:#FF5A3C; left:87.2px; top:90.3px; width:14px; height:14px;"></div>
+          <div class="abs t48 num cwhite hc" style="top:160px;">17:04</div>
+          <div class="abs t16 num cs center-x" style="top:296px;">长按 OK 放弃 · ↑↓ 切页</div>
+        </div></div>
+      </figure>
+    </div>
+    <div class="notes">
+      <h3>改动点</h3>
+      <ol>
+        <li><b>沉浸圆环</b>：去掉外层卡片（现设计里它只起装饰作用），圆环 140→168px、线宽 10→14px，圆环中心落在屏幕垂直正中 (120,160)。<span class="lvgl">仍是 lv_arc，只改尺寸/线宽/坐标，删除一个 panel</span></li>
+        <li><b style="color:#FFC857">v0.3 修复</b>：v0.2 中胶囊（底 y66）与放大后的圆环（顶点 y66）零间距贴死；现胶囊上移至 y32、圆环 y76 起，恢复 <b>14px</b> 垂直间距（与原固件胶囊-圆环间距一致），"完成于"随圆环移至 y256。</li>
+        <li><b>胶囊保留实色</b>：实色橙红在 1 米外仍能分辨状态，比半透明"高级"但更实用；宽度收窄到 96px 更贴合三字文案。</li>
+        <li><b>提示语"切换"→"切页"</b>：运行中按 ↑↓ 实际是跨页（去额度页看数据），原文案有歧义。两个字形均已在字库。</li>
+        <li><b>"完成于"整行移除（v1.0 定稿）</b>：用户定夺——结束时刻可由剩余时间推算，信息价值低，且让页面显挤。移除后倒计时页只剩"状态胶囊 / 圆环时间 / 按键提示"三层，圆环到提示行留出 52px 呼吸空间。实现时 <code>app_ui_focus_update()</code> 的 finish_min 参数一并删除。</li>
+        <li>圆环起点保持在 3 点钟方向顺时针（LVGL <code>rotation=0</code> 的原生行为），与现固件一致，不额外旋转。</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= -->
+<section id="sec-rest">
+  <h2>4 · 倒计时页（休息中） <small>APP_UI_FOCUS_REST · 与工作态同构换色</small></h2>
+  <p class="intent">休息态与工作态完全同构，仅主题色换成青色（当前固件亦如此，故"之前"不再重复贴图）。</p>
+  <div class="row">
+    <div class="frames">
+      <figure>
+        <div class="cap-label cap-after"><span class="tag">之后</span>休息中（示例：剩 08:12）</div>
+        <div class="zoombox"><div class="device">
+          <div class="abs t16 num cs" style="right:14px; top:12px;">85 %</div>
+          <div class="pill" style="left:72px; top:32px; width:96px; height:30px; background:#27C2A4;">
+            <span class="t16">休息中</span>
+          </div>
+          <div class="ring" style="--c:#27C2A4; --p:82; --w:14px; left:36px; top:76px; width:168px; height:168px;"></div>
+          <div class="cap-ring" style="--c:#27C2A4; left:197px; top:160px; width:14px; height:14px;"></div>
+          <div class="cap-ring" style="--c:#27C2A4; left:152.8px; top:90.3px; width:14px; height:14px;"></div>
+          <div class="abs t48 num cwhite hc" style="top:160px;">08:12</div>
+          <div class="abs t16 num cs center-x" style="top:296px;">长按 OK 放弃 · ↑↓ 切页</div>
+        </div></div>
+      </figure>
+    </div>
+    <div class="notes">
+      <h3>说明</h3>
+      <ol>
+        <li>同一套 <code>app_ui_show_focus()</code> 代码路径，accent 一个变量切换，实现成本为零。</li>
+        <li>休息态的青色圆环和额度页"在线"状态点同色系，跨页语义一致：青=喘息/正常。</li>
+        <li>休息倒计时走完直接回空闲页、无庆祝页（focus_model 现状，保持不变）；庆祝页仅在工作会话结束后出现。</li>
+        <li>胶囊-圆环 14px 间距与工作页完全一致；底部提示语 v0.3 统一为"切页"（v0.2 此页误留"切换"，与工作页不一致）；"完成于"行同样移除（v1.0，与工作页一致）。</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= -->
+<section id="sec-done">
+  <h2>5 · 完成页 <small>APP_UI_FOCUS_DONE · 庆祝横幅</small></h2>
+  <p class="intent">改动核心：金环里放一个 "+1"，把"这一次被记录了、会同步上去"具象化；删掉与正文重复的底部提示；金环脉冲动画保持现有 LVGL anim 不变。</p>
+  <div class="row">
+    <div class="frames">
+      <figure>
+        <div class="cap-label cap-before"><span class="tag">之前</span>当前固件</div>
+        <div class="zoombox"><div class="device">
+          <div class="abs t16 num cs" style="right:14px; top:12px;">85 %</div>
+          <div class="abs pulse" style="left:66px; top:60px; width:108px; height:108px; border:3px solid #FFC857; border-radius:50%; background:transparent;"></div>
+          <div class="abs t20 cgold hc" style="top:202px;">工作完成！</div>
+          <div class="abs t20 cwhite hc" style="top:238px;">按 OK 开始休息</div>
+          <div class="abs t16 num cs center-x" style="top:292px;">OK 开始休息</div>
+        </div></div>
+      </figure>
+      <figure>
+        <div class="cap-label cap-after"><span class="tag">之后</span>新设计</div>
+        <div class="zoombox"><div class="device">
+          <div class="abs t16 num cs" style="right:14px; top:12px;">85 %</div>
+          <div class="abs pulse" style="left:60px; top:52px; width:120px; height:120px; border:4px solid #FFC857; border-radius:50%; background:transparent;"></div>
+          <div class="abs t48 num cgold hc" style="top:112px;">+1</div>
+          <div class="abs t20 cgold hc" style="top:204px;">工作完成</div>
+          <div class="abs t20 cwhite hc" style="top:240px;">按 OK 开始休息</div>
+          <div class="abs t16 num cs hc" style="top:282px;">已完成 4</div>
+        </div></div>
+      </figure>
+    </div>
+    <div class="notes">
+      <h3>改动点</h3>
+      <ol>
+        <li><b>金环 + "+1"</b>：48px 金色数字落在环心，呼应"会话已入库、待同步"的真实事件，比空环更有仪式感。<span class="lvgl">montserrat_48 一个 label，成本≈0</span></li>
+        <li><b>删除底部"OK 开始休息"</b>：与正文第三行完全重复，属于同屏两处说同一句话。完成页因此成为唯一没有底部提示行的页面，反而更"庆典"。</li>
+        <li><b>新增"已完成 4"收尾</b>：与空闲页小结行同一数据源（NVS 按日计数器，v0.2 修正），完成瞬间 +1 让用户感知累积。</li>
+        <li>庆祝页 6 秒自动返回空闲页、任意键跳过（focus_model 现状，保持不变），本页无底部提示行。</li>
+        <li><b>去掉"！"</b>：新稿标题"工作完成"四字更稳（"！"字形其实已在字库 0xFF01，去掉纯粹是取舍，不是缺字）。</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= -->
+<section id="sec-quota">
+  <h2>6 · 相关：额度页上的番茄指示 <small>三焦点导航的 0 号页 · 可选扩展</small></h2>
+  <p class="intent">
+    额度页右上角当前只有一个 8px 指示点（红=工作中 / 青=休息中）。默认方案<b style="color:#fff">保持不动</b>；
+    下面给出一个可选增强 B：指示点升级为"迷你倒计时胶囊"，在额度页也能瞟一眼番茄剩余时间。代价是两张限额卡下移、各压缩 6px 高度。
+  </p>
+  <div class="row">
+    <div class="frames">
+      <figure>
+        <div class="cap-label cap-before"><span class="tag">现状</span>指示点（8px，红）</div>
+        <div class="zoombox"><div class="device">
+          <div class="abs t20 cw" style="left:14px; top:10px;">GLM 额度</div>
+          <div class="dot" style="left:166px; top:14px; width:10px; height:10px; background:#27C2A4;"></div>
+          <div class="dot" style="left:152px; top:15px; width:8px; height:8px; background:#FF5A3C;"></div>
+          <div class="abs t16 num cs" style="right:14px; top:12px;">85 %</div>
+          <div class="panel" style="left:12px; top:48px; width:216px; height:110px;">
+            <div class="abs t16 cs" style="left:12px; top:8px;">5 小时限额</div>
+            <div class="abs t16 num cs" style="right:12px; top:8px;">16:40 刷新</div>
+            <div class="abs t48 num crest" style="left:12px; top:30px;">42%</div>
+            <div class="abs" style="left:12px; top:86px; width:192px; height:8px; border-radius:4px; background:rgba(39,194,164,.45);">
+              <div class="abs" style="left:0; top:0; width:81px; height:8px; border-radius:4px; background:#27C2A4;"></div>
+            </div>
+          </div>
+          <div class="panel" style="left:12px; top:178px; width:216px; height:110px;">
+            <div class="abs t16 cs" style="left:12px; top:8px;">周限额</div>
+            <div class="abs t16 num cs" style="right:12px; top:8px;">23:59 刷新</div>
+            <div class="abs t48 num cgold" style="left:12px; top:30px;">68%</div>
+            <div class="abs" style="left:12px; top:86px; width:192px; height:8px; border-radius:4px; background:rgba(255,200,87,.45);">
+              <div class="abs" style="left:0; top:0; width:130px; height:8px; border-radius:4px; background:#FFC857;"></div>
+            </div>
+          </div>
+          <div class="abs t16 num cs" style="left:14px; top:298px;">上次更新 12:01 · 下次 12:06</div>
+        </div></div>
+      </figure>
+      <figure>
+        <div class="cap-label cap-after"><span class="tag">可选 B</span>迷你倒计时胶囊</div>
+        <div class="zoombox"><div class="device">
+          <div class="abs t20 cw" style="left:14px; top:10px;">GLM 额度</div>
+          <div class="dot" style="left:166px; top:14px; width:10px; height:10px; background:#27C2A4;"></div>
+          <div class="abs t16 num cs" style="right:14px; top:12px;">85 %</div>
+          <!-- 迷你胶囊：主题色 15% 底 + 状态点 + mm:ss（14px，纯数字） -->
+          <div class="abs" style="left:162px; top:36px; width:64px; height:24px; border-radius:12px; background:#321C1C; border:1px solid rgba(255,90,60,.4); display:flex; align-items:center; justify-content:center; gap:6px;">
+            <span class="dot" style="position:static; width:8px; height:8px; background:#FF5A3C;"></span>
+            <span class="t14 num cwhite">25:00</span>
+          </div>
+          <div class="panel" style="left:12px; top:64px; width:216px; height:104px;">
+            <div class="abs t16 cs" style="left:12px; top:8px;">5 小时限额</div>
+            <div class="abs t16 num cs" style="right:12px; top:8px;">16:40 刷新</div>
+            <div class="abs t48 num crest" style="left:12px; top:26px;">42%</div>
+            <div class="abs" style="left:12px; top:82px; width:192px; height:8px; border-radius:4px; background:rgba(39,194,164,.45);">
+              <div class="abs" style="left:0; top:0; width:81px; height:8px; border-radius:4px; background:#27C2A4;"></div>
+            </div>
+          </div>
+          <div class="panel" style="left:12px; top:180px; width:216px; height:104px;">
+            <div class="abs t16 cs" style="left:12px; top:8px;">周限额</div>
+            <div class="abs t16 num cs" style="right:12px; top:8px;">23:59 刷新</div>
+            <div class="abs t48 num cgold" style="left:12px; top:26px;">68%</div>
+            <div class="abs" style="left:12px; top:82px; width:192px; height:8px; border-radius:4px; background:rgba(255,200,87,.45);">
+              <div class="abs" style="left:0; top:0; width:130px; height:8px; border-radius:4px; background:#FFC857;"></div>
+            </div>
+          </div>
+          <div class="abs t16 num cs" style="left:14px; top:298px;">上次更新 12:01 · 下次 12:06</div>
+        </div></div>
+      </figure>
+    </div>
+    <div class="notes">
+      <h3>取舍</h3>
+      <ol>
+        <li><b>默认不做</b>：额度页已很满，8px 指示点+"三焦点一键切回"已经够用。B 属于锦上添花。</li>
+        <li>B 的胶囊是<b>静态色值</b>（#321C1C = 背景+15% 工作色），休息态换 #122C2B；mm:ss 每 250ms 顺手更新即可（纯数字，用 montserrat_14，全案唯一合法的 14px 文案）。</li>
+        <li><b style="color:#FFC857">v0.2 修复</b>：v0.1 胶囊（y30 起）与顶层电量标签（y12–31、x181–226）重叠，现胶囊 y36 起、两卡下移至 64/180，已复核无碰撞。</li>
+        <li>B 需要<b>改动额度页布局</b>（两卡下移/压缩），超出"番茄页纯视觉"的范围，所以单独立项、单独确认。</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= -->
+<section id="sec-map">
+  <h2>7 · 落地映射 <small>确认后进入实现阶段</small></h2>
+  <table class="spec">
+    <tr><th>项目</th><th>结论</th></tr>
+    <tr><td>涉及文件</td><td><code>main/app_ui.c</code>（全部 4 个形态的重绘）+ <code>main/app_store</code>/<code>focus_store</code>（新增 NVS 按日计数：count + 日期键，跨 0 点清零，序列化与回滚逻辑主机测试覆盖）+ <code>main/main.c</code>（空闲/完成页传今日数）。额度页变体 B 若采纳，另改 <code>app_ui_show_dash()</code>。若先做小步版（小结行只显示待同步），则完全不碰持久化。</td></tr>
+    <tr><td>交互/状态机</td><td><b>零改动</b>：三焦点循环、OK 开始、长按放弃、庆祝页 6 秒自动返回、跳过，全部保持。</td></tr>
+    <tr><td>中文字形</td><td><b>零新增</b>。所有新文案已在 <code>gen_app_fonts.sh</code> 的 SYMS 与 <code>app_ui.c</code> 的 APP_GLYPH_SET 内，无需重新生成字库。</td></tr>
+    <tr><td>字号</td><td>中文仅 app_font_16 / app_font_20 两档（<b>没有 14px 中文</b>）；数字用 Montserrat 14 / 20 / 48。14px 仅允许纯数字文案（变体 B 的 mm:ss）——零新字号、零新字库资产。</td></tr>
+    <tr><td>控件</td><td>panel / label / arc / circle + 现有 lv_anim，全部为已用类型；无图片资源。</td></tr>
+    <tr><td>页面切换动画</td><td><b>不加</b>：保持 lv_screen_load 直切。金环脉冲沿用现有 lv_anim；C3 上整屏过渡的渲染预算与回归风险大于收益。</td></tr>
+    <tr><td>新增颜色</td><td>核心 2 个（选中底纹 ×2，静态 hex 直写，无运行时混色）；变体 B 若采纳另加 2 个胶囊底色。</td></tr>
+    <tr><td>v0.2 修订记录</td><td>① 页头版本号纠错（LVGL 5.5.3 → ESP-IDF 5.5.3 + LVGL 9.5）；② 中文无 14px 字库档，全部 14px 中文改回 16px；③ "已完成 N" 数据源由内存 helper 更正为 NVS 按日计数；④ 变体 B 胶囊与电量标签碰撞已修；⑤ 补箭头语义、小结行显隐规则、休息无庆祝、庆祝 6 秒返回等状态流说明。</td></tr>
+    <tr><td>v0.3 修订记录</td><td>（用户真机观感反馈）⑥ 空闲页箭头全部移除——v0.2 只删了未选中卡的箭头，两卡不对称；⑦ 倒计时页胶囊与圆环零间距贴死已修：胶囊 y32、圆环 y76 起，<b>14px</b> 间距（与原固件一致），圆环中心回到屏幕垂直正中 (120,160)，"完成于"随移至 y256；⑧ 休息页提示语由"切换"统一为"切页"。间距全表复核：胶囊-环 14 / 环底-完成于 12 / 完成-提示 24 / 空闲页卡间 10+小结 10。</td></tr>
+    <tr><td>v1.0 定稿</td><td>倒计时页移除"完成于 HH:MM"行（用户定夺：信息价值低、页面显挤），API 的 finish_min 参数一并删除；其余全部维持 v0.3。设计冻结，进入实现。</td></tr>
+  </table>
+</section>
+
+<footer>
+  <b>下一步</b>：已定稿（v1.0）。方案翻译为 <code>main/app_ui.c</code> 的 LVGL 实现 + <code>focus_store/app_store</code> 按日计数 + <code>main.c</code> 接线，走 <code>validate.sh --static / --firmware</code> 全量门禁后提烧录测试。<br>
+  本文件为设计讨论稿，位于 <code>design/pomodoro-ui-proposal.html</code>，不进入固件构建；定稿后可归档或删除。
+</footer>
+</div>
+
+<script>
+  document.querySelectorAll('.zoombar button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('.zoombar button').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      document.documentElement.style.setProperty('--z', b.dataset.z);
+    });
+  });
+</script>
+</body>
+</html>
